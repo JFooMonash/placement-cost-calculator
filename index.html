@@ -383,12 +383,10 @@
 
       <div class="chart-card">
         <div class="chart-title">
-          <h2>Cost by party, as placement hours increase</h2>
+          <h2>Combined total cost, with &plusmn;10&ndash;50% placement duration sensitivity</h2>
           <div class="legend">
-            <span><i style="background:var(--student)"></i>Student</span>
-            <span><i style="background:var(--university)"></i>University</span>
-            <span><i style="background:var(--provider)"></i>Provider</span>
-            <span><i class="dashed"></i>Combined total</span>
+            <span><i style="background:var(--total)"></i>Total cost (as set)</span>
+            <span><i class="dashed" style="background:repeating-linear-gradient(90deg,var(--total) 0 3px,transparent 3px 6px)"></i>&plusmn;10&ndash;50% duration bands</span>
           </div>
         </div>
         <div id="chart1"></div>
@@ -473,17 +471,24 @@ function readState(){
   };
 }
 
-function renderLineChart(container, series, keys, colors, dashedKeys, width, height){
-  const pad = {l:64, r:16, t:14, b:30};
+function renderSensitivityChart(container, series, currentHours, width, height){
+  const pad = {l:64, r:46, t:14, b:30};
   const w = width - pad.l - pad.r;
   const h = height - pad.t - pad.b;
 
-  const allVals = series.flatMap(d => keys.map(k => d[k]));
-  let minV = Math.min(0, ...allVals);
-  let maxV = Math.max(0, ...allVals);
-  if(minV === maxV){ minV -= 1; maxV += 1; }
-  const padTop = (maxV - minV) * 0.08;
-  maxV += padTop;
+  // multipliers representing +/-10% through +/-50% changes in placement duration.
+  // Because every cost component in this model is directly proportional to hours,
+  // scaling duration by m is mathematically identical to scaling total cost by m.
+  const multipliers = [1.5,1.4,1.3,1.2,1.1,1.0,0.9,0.8,0.7,0.6,0.5];
+  const bands = multipliers.map(m => ({
+    m,
+    points: series.map(pt => ({hours: pt.hours, val: pt.total * m}))
+  }));
+
+  const allVals = bands.flatMap(b => b.points.map(p => p.val));
+  let minV = 0;
+  let maxV = Math.max(...allVals);
+  maxV += maxV * 0.06;
 
   const n = series.length;
   const x = i => pad.l + (n<=1 ? 0 : (i/(n-1)) * w);
@@ -506,14 +511,30 @@ function renderLineChart(container, series, keys, colors, dashedKeys, width, hei
     svg += `<text class="axis-label" x="${xx}" y="${height-8}" text-anchor="middle">${Math.round(series[idx].hours)}h</text>`;
   }
 
-  keys.forEach(k => {
+  const opacityFor = diff => ({1:0.55, 2:0.45, 3:0.38, 4:0.3, 5:0.22}[Math.round(diff*10)] || 0.5);
+
+  // draw outer bands first, main total line last so it sits on top
+  const drawOrder = [...bands].sort((a,b) => Math.abs(b.m-1) - Math.abs(a.m-1));
+
+  drawOrder.forEach(band => {
     let path = '';
-    series.forEach((d,i) => {
+    band.points.forEach((d,i) => {
       const cmd = i===0 ? 'M' : 'L';
-      path += `${cmd}${x(i).toFixed(1)},${y(d[k]).toFixed(1)} `;
+      path += `${cmd}${x(i).toFixed(1)},${y(d.val).toFixed(1)} `;
     });
-    const dash = dashedKeys.includes(k) ? 'stroke-dasharray="5 4"' : '';
-    svg += `<path d="${path}" fill="none" stroke="${colors[k]}" stroke-width="2.2" ${dash}/>`;
+    const isMain = band.m === 1.0;
+    const strokeWidth = isMain ? 2.6 : 1.3;
+    const dash = isMain ? '' : 'stroke-dasharray="4 3"';
+    const opacity = isMain ? 1 : opacityFor(Math.abs(band.m - 1));
+    svg += `<path d="${path}" fill="none" stroke="var(--total)" stroke-width="${strokeWidth}" stroke-opacity="${opacity}" ${dash}/>`;
+
+    // end-of-line label
+    const lastPt = band.points[band.points.length-1];
+    const lastX = x(band.points.length-1);
+    const lastY = y(lastPt.val);
+    const pct = Math.round((band.m-1)*100);
+    const label = isMain ? 'Total' : (pct>0 ? `+${pct}%` : `${pct}%`);
+    svg += `<text x="${lastX+5}" y="${lastY+3}" font-size="9.5" fill="var(--ink-soft)" opacity="${isMain?1:opacity}">${label}</text>`;
   });
 
   svg += `</svg>`;
@@ -590,21 +611,20 @@ function update(){
   document.getElementById('breakdownTable').innerHTML = tbl;
   document.getElementById('breakdownHeading').textContent = `Cost breakdown at ${p.hours} hours`;
 
-  // sweep chart across hours range
+  // sweep chart across hours range, with duration-sensitivity bands
   const maxHours = Math.max(800, p.hours * 1.2);
   const steps = 60;
   const series = [];
   for(let s=0; s<=steps; s++){
     const h = 10 + (maxHours-10) * s/steps;
     const cc = computeCosts(h, p);
-    series.push({hours:h, studentCost:cc.studentCost, universityCost:cc.universityCost, providerCost:cc.providerCost, total:cc.total});
+    series.push({hours:h, total:cc.total});
   }
 
   const chartEl = document.getElementById('chart1');
   const width = Math.max(320, chartEl.parentElement.clientWidth);
   const height = 300;
-  const colors = {studentCost:'var(--student)', universityCost:'var(--university)', providerCost:'var(--provider)', total:'var(--total)'};
-  const geom = renderLineChart(chartEl, series, ['studentCost','universityCost','providerCost','total'], colors, ['total'], width, height);
+  const geom = renderSensitivityChart(chartEl, series, p.hours, width, height);
   addMarker(chartEl, geom, series, p.hours, height);
 }
 
